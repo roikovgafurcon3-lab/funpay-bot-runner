@@ -110,3 +110,12 @@ jobs:
           git add .heartbeat
           git diff --cached --quiet || git commit -m "heartbeat: $(date -u +%Y-%m-%dT%H:%MZ)"
           git push || true
+
+      - name: Запустить следующий цикл
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
+        run: |
+          curl -s -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/roikovgafurcon3-lab/funpay-bot-runner/actions/workflows/bot.yml/dispatches" \
+            -d '{"ref":"main"}' -o /dev/null -w "next dispatch: %{http_code}\n"
