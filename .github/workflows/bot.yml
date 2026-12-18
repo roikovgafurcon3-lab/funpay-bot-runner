@@ -9,22 +9,21 @@ permissions:
   contents: write
 
 concurrency:
-  group: funpay-bot
-  cancel-in-progress: false
+  group: funpay-bot-singleton
+  cancel-in-progress: true
 
 jobs:
   bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 330
     steps:
       - name: Checkout раннера
         uses: actions/checkout@v4
 
-      - name: Checkout приватного репозитория с ботом
+      - name: Checkout бота (теперь публичный)
         uses: actions/checkout@v4
         with:
           repository: roikovgafurcon3-lab/funpay-bot
-          token: ${{ secrets.PRIVATE_TOKEN }}
           path: app
           fetch-depth: 0
 
@@ -61,12 +60,12 @@ jobs:
             echo "Зашифрованной базы пока нет"
           fi
 
-      - name: Запустить бота (5ч 40м)
+      - name: Запустить бота (5ч 20м)
         working-directory: app
         shell: bash
         run: |
           set +e
-          timeout --signal=INT --kill-after=30 20400 python3 main.py
+          timeout --signal=INT --kill-after=30 19200 python3 main.py
           code=$?
           echo "Бот остановлен (код $code), сохраняю состояние"
           exit 0
@@ -82,27 +81,34 @@ jobs:
             openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:STATE_KEY -in funpay_bot.db -out .state/funpay_bot.db.enc
           fi
 
-      - name: Сохранить состояние в приватный репозиторий
+      - name: Сохранить состояние в репозиторий бота
         if: always()
         working-directory: app
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
         run: |
           git config user.name "funpay-bot"
           git config user.email "funpay-bot@users.noreply.github.com"
+          git remote set-url origin https://x-access-token:${GH_TOKEN}@github.com/roikovgafurcon3-lab/funpay-bot.git
           git add -f .state/funpay_bot.db.enc
           if git diff --cached --quiet; then
             echo "Состояние не изменилось"
           else
             git commit -m "state: $(date -u +%Y-%m-%dT%H:%MZ)"
-            git pull --rebase origin "${GITHUB_REF_NAME}" || git rebase --abort || true
+            git pull --rebase origin main || git rebase --abort || true
             git push
           fi
 
-      - name: Отметка активности (чтобы GitHub не отключил расписание)
+      - name: Heartbeat (активность репо)
         if: always()
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
         run: |
-          date -u +%FT%TZ > .heartbeat
           git config user.name "funpay-bot"
           git config user.email "funpay-bot@users.noreply.github.com"
+          git remote set-url origin https://x-access-token:${GH_TOKEN}@github.com/roikovgafurcon3-lab/funpay-bot.git
+          date -u +%FT%TZ > .heartbeat
           git add .heartbeat
           git diff --cached --quiet || git commit -m "heartbeat: $(date -u +%Y-%m-%dT%H:%MZ)"
           git push || true
