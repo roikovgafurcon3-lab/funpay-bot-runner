@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: funpay-bot-singleton
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   bot:
@@ -20,7 +20,7 @@ jobs:
       - name: Checkout раннера
         uses: actions/checkout@v4
 
-      - name: Checkout бота (теперь публичный)
+      - name: Checkout бота (публичный репозиторий)
         uses: actions/checkout@v4
         with:
           repository: roikovgafurcon3-lab/funpay-bot
@@ -99,16 +99,12 @@ jobs:
             git push
           fi
 
-      - name: Heartbeat (активность репо)
+      - name: Отметка активности раннера
         if: always()
-        working-directory: app
-        env:
-          GH_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
         run: |
+          date -u +%FT%TZ > .heartbeat
           git config user.name "funpay-bot"
           git config user.email "funpay-bot@users.noreply.github.com"
-          git remote set-url origin https://x-access-token:${GH_TOKEN}@github.com/roikovgafurcon3-lab/funpay-bot.git
-          date -u +%FT%TZ > .heartbeat
           git add .heartbeat
           git diff --cached --quiet || git commit -m "heartbeat: $(date -u +%Y-%m-%dT%H:%MZ)"
           git push || true
