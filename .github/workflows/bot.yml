@@ -97,8 +97,14 @@ jobs:
             echo "Состояние не изменилось"
           else
             git commit -m "state: $(date -u +%Y-%m-%dT%H:%MZ)"
-            git pull --rebase origin main || git rebase --abort || true
-            git push
+            git reset --hard HEAD
+            for attempt in 1 2 3; do
+              if git pull --rebase origin main && git push origin HEAD:main; then
+                break
+              fi
+              git rebase --abort || true
+              sleep $((attempt * 3))
+            done
           fi
 
       - name: Отметка активности раннера
