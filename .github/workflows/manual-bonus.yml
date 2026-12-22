@@ -1,0 +1,221 @@
+name: Manual Bonus AGNWY7GC
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: funpay-bot-singleton
+  cancel-in-progress: false
+
+jobs:
+  manual-bonus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout runner
+        uses: actions/checkout@v4
+
+      - name: Checkout bot repo
+        uses: actions/checkout@v4
+        with:
+          repository: roikovgafurcon3-lab/funpay-bot
+          token: ${{ secrets.PRIVATE_TOKEN }}
+          path: app
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: app/requirements.txt
+
+      - name: Install dependencies
+        working-directory: app
+        run: pip install -r requirements.txt
+
+      - name: Write .env from secret
+        working-directory: app
+        env:
+          ENV_FILE: ${{ secrets.ENV_FILE }}
+        run: |
+          if [ -z "$ENV_FILE" ]; then echo "::error::Не задан секрет ENV_FILE"; exit 1; fi
+          printf '%s\n' "$ENV_FILE" > .env
+          chmod 600 .env
+
+      - name: Decrypt state
+        working-directory: app
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: |
+          if [ -z "$STATE_KEY" ]; then echo "::error::Не задан секрет STATE_KEY"; exit 1; fi
+          mkdir -p .state
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:STATE_KEY -in .state/funpay_bot.db.enc -out funpay_bot.db
+
+      - name: Give bonus for AGNWY7GC (no bot loop)
+        id: manual
+        working-directory: app
+        env:
+          BONUS_TEXT_FILE: message_bonus_manual.txt
+          REVIEW_REPLY_FILE: review_reply_manual.txt
+        run: |
+          python3 -u - <<'PY'
+          import sqlite3, sys, logging
+          sys.path.insert(0, '.')
+          logging.basicConfig(level=logging.INFO, format='%(asctime)s | %(levelname)s | %(name)s | %(message)s')
+          import config, db, delivery
+          from funpay_client import make_client
+
+          ORDER_ID = "AGNWY7GC"
+          EXPECTED_BUYER = "W5d"
+          ORDER_CREATED_AT = 1797931620  # 2026-12-22 12:27:00 MSK
+
+          if config.DRY_RUN:
+              raise SystemExit("DRY_RUN=1 in ENV_FILE; refusing live send")
+
+          (config.BASE_DIR / config.BONUS_TEXT_FILE).write_text(
+              "🎁 Спасибо за отзыв! Ваш бонусный аккаунт Car Parking Multiplayer:\n\n"
+              "🛍 Вы покупали: {product} (заказ #{order_id})\n"
+              "📧 Логин (Gmail): {login}\n"
+              "🔒 Пароль: {password}\n"
+              "{extra_line}\n"
+              "📱 Вход: Car Parking Multiplayer → введите логин и пароль.\n\n"
+              "⚠️ Сразу смените пароль от почты и привяжите свою почту. Приятной игры! 🚘\n"
+              "🎁 Также бонус-пак аватарок:\n"
+              "🔗 18К аватарок: https://disk.yandex.ru/d/Ng-z47cIsSkDrg\n",
+              encoding="utf-8",
+          )
+          (config.BASE_DIR / config.REVIEW_REPLY_FILE).write_text(
+              "Спасибо за отзыв!\n", encoding="utf-8"
+          )
+
+          db.init_db()
+          client = make_client()
+          client.connect()
+          print("CONNECTED", getattr(getattr(client, "acc", None), "username", None))
+
+          info = client.order_info(ORDER_ID)
+          print(
+              "ORDER", info.get("id"), info.get("buyer"),
+              "stars=", info.get("review_stars"),
+              "review=", info.get("has_review"),
+              "reply=", bool(info.get("review_reply")),
+              "title=", (info.get("title") or "")[:80],
+          )
+          if str(info.get("id")) != ORDER_ID or info.get("buyer") != EXPECTED_BUYER:
+              raise SystemExit("unexpected order/buyer")
+          if not info.get("has_review"):
+              raise SystemExit("review not found")
+          stars = int(info.get("review_stars") or 0)
+          if config.BONUS_MIN_STARS and stars < config.BONUS_MIN_STARS:
+              raise SystemExit(f"stars {stars} below min {config.BONUS_MIN_STARS}")
+
+          row = db.get_order_row(ORDER_ID)
+          if row is None:
+              conn = sqlite3.connect(str(config.DB_PATH))
+              try:
+                  conn.execute(
+                      "INSERT INTO orders(order_id, buyer, amount, price, delivered, status, "
+                      "created_at, delivered_at, bonus_given, bonus_order_id) "
+                      "VALUES (?, ?, ?, ?, 0, 'closed', ?, NULL, 0, NULL)",
+                      (ORDER_ID, EXPECTED_BUYER, 10, 3.0, ORDER_CREATED_AT),
+                  )
+                  conn.commit()
+              finally:
+                  conn.close()
+              print("STATE_ROW_INSERTED delivered=0 (future reconcile will mark main accounts sold)")
+              row = db.get_order_row(ORDER_ID)
+          else:
+              print(
+                  "STATE_ROW_EXISTS",
+                  {k: row.get(k) for k in (
+                      "buyer", "amount", "price", "delivered", "status",
+                      "created_at", "bonus_given"
+                  )},
+              )
+
+          if db.get_kv(f"bonus_blocked:{ORDER_ID}"):
+              print("REMOVING_OLD_ORDER_BLOCK")
+              conn = sqlite3.connect(str(config.DB_PATH))
+              try:
+                  conn.execute("DELETE FROM kv WHERE key = ?", (f"bonus_blocked:{ORDER_ID}",))
+                  conn.commit()
+              finally:
+                  conn.close()
+
+          baseline = db.review_baseline_at()
+          print(
+              "BASELINE", baseline, "ORDER_TS", ORDER_CREATED_AT,
+              "MAIN_FREE", db.free_count("main"), "BONUS_FREE", db.free_count("bonus"),
+          )
+          if baseline <= 0 or ORDER_CREATED_AT < baseline:
+              raise SystemExit("order not eligible by baseline")
+          if not delivery._order_is_bonus_eligible(ORDER_ID):
+              raise SystemExit("order not eligible")
+
+          row = db.get_order_row(ORDER_ID)
+          if row["bonus_given"]:
+              print("BONUS_ALREADY_GIVEN", True)
+          else:
+              ok = delivery._give_bonus(client, ORDER_ID, info)
+              print("BONUS_SENT", bool(ok))
+              if not ok:
+                  raise SystemExit("bonus send failed")
+
+          row = db.get_order_row(ORDER_ID)
+          if not row or not row["bonus_given"]:
+              raise SystemExit("state bonus_given is not set")
+          print(
+              "BONUS_STATE bonus_given=1",
+              "bonus_order_id=", row["bonus_order_id"],
+              "bonus_free_left=", db.free_count("bonus"),
+          )
+
+          if not info.get("review_reply"):
+              try:
+                  replied = delivery.reply_to_review(client, ORDER_ID, info)
+              except Exception as exc:
+                  print("REPLY_EXCEPTION", type(exc).__name__, str(exc)[:200])
+                  replied = False
+              print("REVIEW_REPLY_SENT", bool(replied))
+          else:
+              print("REVIEW_REPLY_ALREADY_PRESENT", True)
+
+          print("MANUAL_BONUS_DONE", ORDER_ID, "buyer", EXPECTED_BUYER)
+          PY
+
+      - name: Encrypt and save state
+        if: steps.manual.outcome == 'success'
+        working-directory: app
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          GH_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
+        run: |
+          set -e
+          if [ -z "$STATE_KEY" ]; then echo "::error::Не задан секрет STATE_KEY"; exit 1; fi
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:STATE_KEY -in funpay_bot.db -out .state/funpay_bot.db.enc
+          git config user.name "funpay-bot"
+          git config user.email "funpay-bot@users.noreply.github.com"
+          git config --local --unset-all http.https://github.com/.extraheader || true
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/roikovgafurcon3-lab/funpay-bot.git"
+          git add -f .state/funpay_bot.db.enc
+          if git diff --cached --quiet; then
+            echo "state unchanged"
+          else
+            git commit -m "state: manual bonus AGNWY7GC"
+            pushed=0
+            for attempt in 1 2 3; do
+              if git pull --rebase origin main && git push origin HEAD:main; then
+                pushed=1
+                break
+              fi
+              git rebase --abort || true
+              sleep $((attempt * 3))
+            done
+            if [ "$pushed" -ne 1 ]; then
+              echo "::error::state push failed"
+              exit 1
+            fi
+          fi
